@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="description" content="Imagel — album ký ức trong một đại dương số ba chiều, điều khiển bằng cử chỉ tay qua camera.">
+<title>Imagel</title>
+<link rel="icon" href="./favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&display=swap">
+</head>
+<body>
+<canvas id="stage" aria-label="Không gian ảnh ba chiều"></canvas>
+
+<header class="bar">
+  <div class="brand"><span id="brand-top"></span><b>IMAGEL</b><span id="count" class="mono dim"></span></div>
+  <nav class="actions" aria-label="Nguồn ảnh">
+    <span id="folder-chip" class="chip" hidden><span id="folder-name"></span><button id="folder-forget" aria-label="Ngắt kết nối folder">×</button></span>
+    <button id="btn-folder" class="btn">Kết nối folder</button>
+    <button id="btn-upload" class="btn">Tải ảnh <span class="dim">≤10</span></button>
+    <button id="btn-cam" class="btn" aria-pressed="false">Camera</button>
+    <button id="btn-help" class="btn icon" aria-label="Hướng dẫn cử chỉ">?</button>
+  </nav>
+</header>
+
+<input id="file-upload" type="file" accept="image/*" multiple hidden>
+<input id="dir-input" type="file" webkitdirectory multiple hidden>
+
+<div id="reconnect" class="note" hidden><span></span><button id="btn-reconnect" class="btn">Mở lại</button></div>
+<p id="intro" class="intro" hidden>Đây là ảnh mẫu. Kết nối một folder hoặc tải lên tối đa 10 ảnh mỗi lần để biến không gian này thành ký ức của bạn.</p>
+
+<section id="cam" class="cam" hidden aria-label="Camera">
+  <div class="cam-view"><video id="video" playsinline muted></video><canvas id="cam-dots"></canvas></div>
+  <div class="mono cam-status"><span id="cam-pose">đang khởi động…</span></div>
+</section>
+
+<div id="cursor" class="cursor" hidden>
+  <svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" class="ring-bg"/><circle id="dwell" cx="24" cy="24" r="20" class="ring"/></svg>
+  <span id="cursor-top"></span>
+</div>
+
+<div id="gesture" class="gesture mono" aria-live="polite"></div>
+
+<section id="detail" class="detail" hidden aria-label="Chi tiết ảnh">
+  <div class="meta">
+    <div id="d-index" class="mono dim"></div>
+    <h1 id="d-name"></h1>
+    <dl class="mono">
+      <dt>Ngày</dt><dd id="d-date"></dd>
+      <dt>Kích thước</dt><dd id="d-size"></dd>
+      <dt>Nguồn</dt><dd id="d-src"></dd>
+    </dl>
+  </div>
+  <div class="detail-actions">
+    <button id="d-prev" class="btn" aria-label="Ảnh trước">←</button>
+    <button id="d-next" class="btn" aria-label="Ảnh sau">→</button>
+    <button id="d-delete" class="btn" hidden>Xoá khỏi album</button>
+    <button id="d-close" class="btn">Đóng <span class="dim">Esc</span></button>
+  </div>
+</section>
+
+<dialog id="help">
+  <h2>Điều khiển</h2>
+  <div class="help-grid">
+    <div><h3 class="mono">Bằng tay</h3>
+      <ul>
+        <li><b>Vuốt bàn tay mở</b> sang trái / phải: xoay không gian theo hướng đó. Khi đang xem ảnh: sang ảnh kế.</li>
+        <li><b>Chụm các ngón rồi mở ra</b>: phóng to. Khi đang xem ảnh: phóng to ảnh.</li>
+        <li><b>Giơ ngón trỏ</b> để điều khiển con trỏ. Giữ yên trên một ảnh 1 giây để mở.</li>
+        <li><b>Nắm tay</b> giữ một nhịp: quay lại / thu nhỏ.</li>
+      </ul></div>
+    <div><h3 class="mono">Không cần camera</h3>
+      <ul>
+        <li>Kéo chuột hoặc vuốt màn hình để xoay. Phím ← →.</li>
+        <li>Cuộn chuột hoặc chụm hai ngón để phóng to / thu nhỏ. Phím + −.</li>
+        <li>Bấm vào ảnh để mở. Enter mở ảnh ở giữa. Esc để đóng.</li>
+        <li>Kéo thả ảnh vào cửa sổ để tải lên.</li>
+      </ul></div>
+  </div>
+  <p class="dim">Ảnh tải lên được lưu trong trình duyệt này, mỗi lần tối đa 10 ảnh. Folder được đọc trực tiếp từ máy, không sao chép đi đâu. Camera chỉ xử lý trên máy bạn.</p>
+  <form method="dialog"><button class="btn">Đã hiểu</button></form>
+</dialog>
+
+<div id="drop" class="drop" hidden><span class="mono">Thả ảnh để thêm vào ký ức · tối đa 10</span></div>
+<div id="toast" class="toast mono" role="status" aria-live="polite"></div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
