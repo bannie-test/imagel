@@ -69,18 +69,30 @@ function dust() {
   return new THREE.Points(g, m);
 }
 
-// Layout: columns around the viewer, up to three rows, gently scattered.
+// Layout: a shell of photos around the viewer (latitude ±55°), at mixed depths.
+// Small albums are padded with "echoes" (dimmer, farther copies) so the space stays full.
+export const MIN_NODES = 110;
 export function layout(n) {
-  const rows = n <= 8 ? 1 : n <= 20 ? 2 : 3;
-  const cols = Math.max(10, Math.ceil(n / rows));
-  const rowY = rows === 1 ? [0] : rows === 2 ? [-1.1, 1.1] : [-2.1, 0, 2.1];
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const c = i % cols, r = Math.floor(i / cols);
-    const h = Math.sin(i * 12.9898) * 43758.5453; const j = h - Math.floor(h);
-    out.push({ angle: (c / cols) * TAU + (r % 2) * (TAU / cols / 2), y: rowY[r] + (j - 0.5) * 0.5, radius: 8.6 + (j - 0.5) * 3.2, phase: j * TAU });
+  const total = n ? Math.max(n, MIN_NODES) : 0;
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  // Fibonacci points on the band, then a seeded shuffle so real photos spread everywhere.
+  const spots = Array.from({ length: total }, (_, k) => ({ sinLat: (1 - (2 * (k + 0.5)) / total) * 0.82, lon: k * golden }));
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let k = total - 1; k > 0; k--) { const j = Math.floor(rnd() * (k + 1)); [spots[k], spots[j]] = [spots[j], spots[k]]; }
+  const nodes = [];
+  for (let i = 0; i < total; i++) {
+    const j = rnd(), echo = i >= n;
+    const depth = echo ? 10.5 + j * 4 : 7 + j * 3.5;
+    nodes.push({
+      photo: i % n, echo,
+      lat: Math.asin(spots[i].sinLat), lon: spots[i].lon,
+      radius: depth,
+      flow: (depth < 9.2 ? 1 : -1) * (0.012 + j * 0.02),   // near and far currents run opposite ways
+      phase: j * TAU,
+    });
   }
-  return { slots: out, step: TAU / cols };
+  return nodes;
 }
 
 function placeholderTexture() {
@@ -89,15 +101,43 @@ function placeholderTexture() {
   return new THREE.CanvasTexture(c);
 }
 
+// Full-screen gradient behind an opened photo, from the photo's own colours.
+function backdrop() {
+  const m = new THREE.ShaderMaterial({
+    transparent: true, depthTest: false, depthWrite: false, fog: false,
+    uniforms: { uA: { value: new THREE.Color(0.2, 0.2, 0.25) }, uB: { value: new THREE.Color(0.05, 0.05, 0.08) }, uAlpha: { value: 0 }, uTime: { value: 0 } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy * 2., 0., 1.); }`,
+    fragmentShader: `
+      uniform vec3 uA, uB; uniform float uAlpha, uTime; varying vec2 vUv;
+      float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
+      void main(){
+        vec2 p = vUv - .5;
+        vec2 c1 = vec2(-.18 + .05*sin(uTime*.3), .12), c2 = vec2(.25, -.2 + .05*cos(uTime*.25));
+        float a = smoothstep(.75, 0., length(p - c1)), b = smoothstep(.85, 0., length(p - c2));
+        vec3 col = mix(uB * .45, uA * .95, a);
+        col = mix(col, uB * .9, b * .6);
+        col *= 1. - smoothstep(.35, .85, length(p)) * .75;        // vignette into black
+        col += (hash(vUv * 900. + uTime) - .5) * .03;              // film grain
+        gl_FragColor = vec4(col, uAlpha);
+      }`,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), m);
+  mesh.frustumCulled = false; mesh.renderOrder = 9;
+  return mesh;
+}
+
+const V = new THREE.Vector3();
+
 export class MemoryOcean {
   constructor(canvas) {
     this.canvas = canvas;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
     this.renderer.setClearColor(0x000000, 1);
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0x000000, 0.055);
+    this.scene.fog = new THREE.FogExp2(0x000000, 0.042);
     this.camera = new THREE.PerspectiveCamera(58, 1, 0.05, 200);
+    this.camera.rotation.order = 'YXZ';
     this.world = new THREE.Group();
     this.scene.add(this.world);
     this.oceanLow = oceanSheet(-5.2, 1);
@@ -105,19 +145,23 @@ export class MemoryOcean {
     this.dust = dust();
     this.scene.add(this.oceanLow, this.oceanHigh, this.dust);
 
-    this.items = [];           // { id, mesh, edge, slot, aspect }
+    this.nodes = [];           // one mesh per node; several nodes may show the same photo
+    this.photos = [];          // { id, map, aspect }
     this.byId = new Map();
-    this.yaw = 0; this.yawTarget = 0; this.step = TAU / 8;
+    // view direction with momentum (radians, radians/second)
+    this.yaw = 0; this.pitch = 0; this.vYaw = 0; this.vPitch = 0;
     this.zoomK = 1; this.zoomTarget = 1;
-    this.look = { x: 0, y: 0 };  // parallax from pointer, -1..1
-    this.pointer = null;       // NDC or null
-    this.hovered = null;
-    this.focus = null;         // { id, t, dir, zoom, zoomTarget, mesh }
+    this.look = { x: 0, y: 0 };
+    this.pointer = null;
+    this.hovered = null; this.hoveredNode = null;
+    this.focus = null;
     this.raycaster = new THREE.Raycaster();
     this.clock = new THREE.Clock();
     this.time = 0;
-    this.onFrame = null;
+    this.speed = 0;            // smoothed |velocity|, drives the flow effects
 
+    this.backdrop = backdrop();
+    this.scene.add(this.backdrop);
     this.focusMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ transparent: true, fog: false, depthTest: false }));
     this.focusMesh.renderOrder = 10; this.focusMesh.visible = false;
     this.scene.add(this.focusMesh);
@@ -130,79 +174,87 @@ export class MemoryOcean {
   resize() {
     const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight;
     this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h; this.baseFov = w / h < 1 ? 78 : 58; this.camera.updateProjectionMatrix();
+    this.camera.aspect = w / h; this.baseFov = w / h < 1 ? 80 : 62;
+    this.camera.updateProjectionMatrix();
   }
 
   setPhotos(list) {
-    for (const it of this.items) { this.world.remove(it.group); it.mesh.material.map?.dispose(); it.mesh.material.dispose(); it.mesh.geometry.dispose(); }
-    this.items = []; this.byId.clear(); this.hovered = null;
-    const { slots, step } = layout(list.length);
-    this.step = step;
-    const ph = placeholderTexture();
-    list.forEach((p, i) => {
-      const slot = slots[i];
+    for (const nd of this.nodes) { this.world.remove(nd.group); nd.mesh.material.dispose(); }
+    for (const p of this.photos) if (p.map !== this.placeholder) p.map.dispose();
+    this.placeholder ??= placeholderTexture();
+    this.nodes = []; this.byId.clear(); this.hovered = this.hoveredNode = null;
+    this.photos = list.map((p, i) => ({ id: p.id, index: i, map: this.placeholder, aspect: 4 / 3, colors: null }));
+    this.photos.forEach((p) => this.byId.set(p.id, p));
+    this.geo ??= new THREE.PlaneGeometry(1, 1);
+    this.edgeGeo ??= new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1));
+    layout(list.length).forEach((slot, k) => {
       const group = new THREE.Group();
-      const mat = new THREE.MeshBasicMaterial({ map: ph, transparent: true, opacity: 0, side: THREE.DoubleSide });
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
-      const edge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1)), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.18 }));
+      const mesh = new THREE.Mesh(this.geo, new THREE.MeshBasicMaterial({ map: this.placeholder, transparent: true, opacity: 0, side: THREE.DoubleSide }));
+      const edge = new THREE.LineSegments(this.edgeGeo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0 }));
       edge.position.z = 0.002;
       group.add(mesh, edge);
-      group.position.set(Math.sin(slot.angle) * slot.radius, slot.y, -Math.cos(slot.angle) * slot.radius);
-      group.lookAt(0, slot.y, 0);
-      mesh.userData.id = p.id;
+      const nd = { slot, group, mesh, edge, photo: this.photos[slot.photo], appear: 0, delay: (slot.echo ? 0.35 : 0) + Math.min(k, 60) * 0.008, lag: { lon: 0, lat: 0 } };
+      mesh.userData.node = nd;
       this.world.add(group);
-      const it = { id: p.id, index: i, group, mesh, edge, slot, aspect: 4 / 3, appear: 0, delay: i * 0.035 };
-      this.setAspect(it, 4 / 3);
-      this.items.push(it); this.byId.set(p.id, it);
+      this.nodes.push(nd);
+      this.sizeNode(nd);
     });
   }
 
-  setAspect(it, aspect) {
-    it.aspect = aspect;
-    const h = 1.6, w = Math.min(h * aspect, 2.5), hh = w / aspect;
-    it.mesh.scale.set(w, hh, 1); it.edge.scale.set(w, hh, 1);
+  sizeNode(nd) {
+    const a = nd.photo.aspect, h = nd.slot.echo ? 1.05 : 1.2, w = Math.min(h * a, 1.9), hh = w / a;
+    nd.mesh.scale.set(w, hh, 1); nd.edge.scale.set(w, hh, 1);
   }
 
-  setTexture(id, tex, aspect) {
-    const it = this.byId.get(id); if (!it) return;
+  setTexture(id, tex, aspect, colors) {
+    const p = this.byId.get(id); if (!p) return;
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
-    it.mesh.material.map = tex; it.mesh.material.needsUpdate = true;
-    this.setAspect(it, aspect);
+    p.map = tex; p.aspect = aspect; p.colors = colors;
+    for (const nd of this.nodes) if (nd.photo === p) { nd.mesh.material.map = tex; nd.mesh.material.needsUpdate = true; this.sizeNode(nd); }
   }
 
-  rotate(dir) { // dir: -1 turns the space to the left, +1 to the right
-    this.yawTarget -= dir * this.step;
-  }
-  drag(dx) { this.yawTarget -= dx; this.yaw -= dx; } // dx > 0 drags the space right
-  zoom(f) { // f > 1 zooms in
+  // Throw the view: dx > 0 sends the space to the right, dy > 0 sends it down (radians/second).
+  fling(dx, dy = 0) { this.vYaw += dx; this.vPitch += dy; }
+  rotate(dir) { this.fling(dir * 1.6, 0); }
+  drag(dx, dy = 0) { this.yaw += dx; this.pitch += dy; this.vYaw = dx * 30; this.vPitch = dy * 30; }
+  zoom(f) {
     if (this.focus) { this.focus.zoomTarget = THREE.MathUtils.clamp(this.focus.zoomTarget * f, 1, 3.2); return; }
     this.zoomTarget = THREE.MathUtils.clamp(this.zoomTarget * f, 0.75, 2.6);
   }
-  zoomLevel() { return this.focus ? this.focus.zoomTarget : this.zoomTarget; }
 
-  // Photo nearest the middle of the view.
   centered() {
-    let best = null, bd = Infinity; const v = new THREE.Vector3();
-    for (const it of this.items) {
-      it.mesh.getWorldPosition(v); v.project(this.camera);
-      if (v.z > 1) continue;
-      const d = v.x * v.x + v.y * v.y;
-      if (d < bd) { bd = d; best = it.id; }
+    let best = null, bd = Infinity;
+    for (const nd of this.nodes) {
+      if (nd.slot.echo) continue;
+      nd.mesh.getWorldPosition(V).project(this.camera);
+      if (V.z > 1) continue;
+      const d = V.x * V.x + V.y * V.y;
+      if (d < bd) { bd = d; best = nd.photo.id; }
     }
     return best;
   }
 
+  nodeFor(id) {
+    if (this.hoveredNode?.photo.id === id) return this.hoveredNode;
+    return this.nodes.find((n) => n.photo.id === id && !n.slot.echo);
+  }
+
   open(id, hiTex) {
-    const it = this.byId.get(id); if (!it) return;
-    if (this.focus && this.focus.id !== id) this.byId.get(this.focus.id).group.visible = true;
+    const p = this.byId.get(id), nd = this.nodeFor(id); if (!p || !nd) return;
+    if (this.focus) this.focus.node.group.visible = true;
     const m = this.focusMesh.material;
-    m.map = hiTex || it.mesh.material.map; m.needsUpdate = true; m.opacity = 1;
+    m.map = hiTex || p.map; m.needsUpdate = true; m.opacity = 1;
     const from = { pos: new THREE.Vector3(), quat: new THREE.Quaternion(), scale: new THREE.Vector3() };
-    it.mesh.matrixWorld.decompose(from.pos, from.quat, from.scale);
-    this.focus = { id, t: this.focus ? 0.6 : 0, dir: 1, from, zoom: 1, zoomTarget: 1, aspect: it.aspect, pan: { x: 0, y: 0 } };
+    nd.mesh.matrixWorld.decompose(from.pos, from.quat, from.scale);
+    const [a, b] = p.colors || [[60, 60, 70], [15, 15, 20]];
+    const u = this.backdrop.material.uniforms;
+    u.uA.value.setRGB(a[0] / 255, a[1] / 255, a[2] / 255, THREE.SRGBColorSpace);
+    u.uB.value.setRGB(b[0] / 255, b[1] / 255, b[2] / 255, THREE.SRGBColorSpace);
+    this.focus = { id, node: nd, t: this.focus ? 0.6 : 0, dir: 1, from, zoom: 1, zoomTarget: 1, aspect: p.aspect, pan: { x: 0, y: 0 } };
+    this.vYaw = this.vPitch = 0;
     this.focusMesh.visible = true;
-    it.group.visible = false;
+    nd.group.visible = false;
   }
   swapFocusTexture(id, tex) { if (this.focus?.id === id) { this.focusMesh.material.map = tex; this.focusMesh.material.needsUpdate = true; } }
   close() { if (this.focus) this.focus.dir = -1; }
@@ -212,44 +264,66 @@ export class MemoryOcean {
     const dt = Math.min(0.05, this.clock.getDelta());
     this.time += dt;
     const t = this.time;
-    this.yaw = lerp(this.yaw, this.yawTarget, damp(5, dt));
+
+    // momentum: a flick keeps the space flowing, then it settles
+    this.yaw += this.vYaw * dt; this.pitch += this.vPitch * dt;
+    const fr = Math.exp(-1.6 * dt); this.vYaw *= fr; this.vPitch *= fr;
+    const lim = 0.85; // soft walls above and below
+    if (this.pitch > lim) { this.vPitch -= (this.pitch - lim) * 12 * dt; this.pitch = Math.min(this.pitch, lim + 0.25); }
+    if (this.pitch < -lim) { this.vPitch -= (this.pitch + lim) * 12 * dt; this.pitch = Math.max(this.pitch, -lim - 0.25); }
+    this.speed = lerp(this.speed, Math.hypot(this.vYaw, this.vPitch), damp(6, dt));
+
     this.zoomK = lerp(this.zoomK, this.zoomTarget, damp(5, dt));
-    this.world.rotation.y = this.yaw;
-    this.camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(this.baseFov) / 2) / this.zoomK)); this.camera.updateProjectionMatrix();
-    // parallax: the viewer's head turns a little toward the pointer
-    const tx = this.focus ? 0 : -this.look.x * 0.12, ty = this.focus ? 0 : this.look.y * 0.08;
-    this.camera.rotation.y = lerp(this.camera.rotation.y, tx, damp(3, dt));
-    this.camera.rotation.x = lerp(this.camera.rotation.x, ty, damp(3, dt));
+    this.camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(this.baseFov) / 2) / this.zoomK));
+    this.camera.updateProjectionMatrix();
+    const px = this.focus ? 0 : -this.look.x * 0.1, py = this.focus ? 0 : this.look.y * 0.07;
+    this.camera.rotation.set(this.pitch + py, this.yaw + px, 0);
     this.camera.position.y = Math.sin(t * 0.25) * 0.12;
     this.camera.updateMatrixWorld();
 
     for (const m of [this.oceanLow, this.oceanHigh, this.dust]) m.material.uniforms.uTime.value = t;
-    this.oceanLow.rotation.y = this.oceanHigh.rotation.y = this.yaw * 0.35;
+    this.dust.rotation.y = lerp(this.dust.rotation.y, this.vYaw * 0.12, damp(3, dt));
+
+    // place nodes: each drifts with its current; far ones trail behind fast turns
+    const vy = this.vYaw, vp = this.vPitch;
+    for (const nd of this.nodes) {
+      const s = nd.slot, depthLag = (s.radius - 6) / 8;
+      nd.lag.lon = lerp(nd.lag.lon, vy * 0.16 * depthLag, damp(4, dt));
+      nd.lag.lat = lerp(nd.lag.lat, vp * 0.12 * depthLag, damp(4, dt));
+      const lon = s.lon + t * s.flow + nd.lag.lon;
+      const lat = THREE.MathUtils.clamp(s.lat + Math.sin(t * 0.21 + s.phase) * 0.035 + nd.lag.lat, -1.2, 1.2);
+      const r = s.radius + Math.sin(t * 0.33 + s.phase) * 0.25;
+      nd.group.position.set(Math.sin(lon) * Math.cos(lat) * r, Math.sin(lat) * r, -Math.cos(lon) * Math.cos(lat) * r);
+      nd.group.lookAt(0, 0, 0);
+      nd.group.rotateZ(Math.sin(t * 0.4 + s.phase) * 0.04 - vy * 0.03);
+    }
 
     // hover
-    let hov = null;
+    let hovNode = null;
     if (this.pointer && !this.focus) {
       this.raycaster.setFromCamera(this.pointer, this.camera);
-      const hit = this.raycaster.intersectObjects(this.items.map((i) => i.mesh), false)[0];
-      hov = hit?.object.userData.id ?? null;
+      hovNode = this.raycaster.intersectObjects(this.nodes.map((n) => n.mesh), false)[0]?.object.userData.node ?? null;
     }
-    this.hovered = hov;
+    this.hoveredNode = hovNode; this.hovered = hovNode?.photo.id ?? null;
 
-    const dim = this.focus ? 1 - Math.min(1, this.focus.t / 0.6) * 0.8 : 1;
-    for (const it of this.items) {
-      if (it.delay > 0) { it.delay -= dt; continue; }
-      it.appear = Math.min(1, it.appear + dt * 1.4);
-      const on = it.id === hov;
-      it.group.position.y = it.slot.y + Math.sin(t * 0.6 + it.slot.phase) * 0.1;
-      const s = lerp(it.group.scale.x, on ? 1.12 : 1, damp(8, dt));
-      it.group.scale.setScalar(s * (0.9 + 0.1 * it.appear));
-      it.mesh.material.opacity = it.appear * dim * (on ? 1 : 0.9);
-      it.edge.material.opacity = (on ? 0.7 : 0.16) * it.appear * dim;
+    const ft = this.focus ? Math.min(1, this.focus.t / 0.6) : 0;
+    const dim = 1 - ft * 0.85;
+    const stretch = 1 + Math.min(0.5, Math.abs(vy) * 0.06);
+    for (const nd of this.nodes) {
+      if (nd.delay > 0) { nd.delay -= dt; continue; }
+      nd.appear = Math.min(1, nd.appear + dt * 2.2);
+      const on = nd === hovNode, base = nd.slot.echo ? 0.42 : 0.92;
+      const sc = lerp(nd.group.scale.y, on ? 1.15 : 1, damp(8, dt));
+      nd.group.scale.set(sc * stretch, sc, 1);
+      nd.mesh.material.opacity = nd.appear * dim * (on ? 1 : base);
+      nd.edge.material.opacity = (on ? 0.75 : nd.slot.echo ? 0.06 : 0.14) * nd.appear * dim;
     }
 
+    const bu = this.backdrop.material.uniforms;
+    bu.uAlpha.value = ft * 0.96; bu.uTime.value = t;
+    this.backdrop.visible = ft > 0;
     if (this.focus) this.updateFocus(dt);
     this.renderer.render(this.scene, this.camera);
-    this.onFrame?.(t);
   }
 
   updateFocus(dt) {
@@ -261,14 +335,12 @@ export class MemoryOcean {
     const vh = 2 * dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2), vw = vh * this.camera.aspect;
     const fit = Math.min(vh * 0.68, (vw * 0.86) / f.aspect);
     const to = new THREE.Vector3(f.pan.x, f.pan.y + vh * 0.05, -dist).applyMatrix4(this.camera.matrixWorld);
-    const q = this.camera.quaternion;
     const m = this.focusMesh;
     m.position.lerpVectors(f.from.pos, to, e);
-    m.quaternion.slerpQuaternions(f.from.quat, q, e);
-    const sx = lerp(f.from.scale.x, fit * f.aspect * f.zoom, e), sy = lerp(f.from.scale.y, fit * f.zoom, e);
-    m.scale.set(sx, sy, 1);
+    m.quaternion.slerpQuaternions(f.from.quat, this.camera.quaternion, e);
+    m.scale.set(lerp(f.from.scale.x, fit * f.aspect * f.zoom, e), lerp(f.from.scale.y, fit * f.zoom, e), 1);
     if (f.dir < 0 && f.t === 0) {
-      const it = this.byId.get(f.id); if (it) it.group.visible = true;
+      f.node.group.visible = true;
       m.visible = false; this.focus = null;
     }
   }

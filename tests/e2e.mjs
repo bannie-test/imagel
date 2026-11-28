@@ -31,12 +31,15 @@ try {
     assert.equal(await page.isVisible('#reconnect'), false, 'no stale folder note');
   });
 
-  await step('arrow keys rotate the space one column', async () => {
-    const y0 = await page.evaluate(() => __imagel.ocean.yawTarget);
+  await step('arrow keys fling the space, up/down too', async () => {
     await page.keyboard.press('ArrowRight');
-    const y1 = await page.evaluate(() => __imagel.ocean.yawTarget);
-    const st = await page.evaluate(() => __imagel.ocean.step);
-    assert.ok(Math.abs(y1 - y0 - st) < 1e-6, 'right arrow turns space left');
+    assert.ok(await page.evaluate(() => __imagel.ocean.vYaw) < -1, 'right arrow flows left');
+    await page.keyboard.press('ArrowDown');
+    assert.ok(await page.evaluate(() => __imagel.ocean.vPitch) < -0.5, 'down arrow looks down');
+    await wait(1500);
+    const n = await page.evaluate(() => __imagel.ocean.nodes.length);
+    assert.equal(n, 110, 'space filled with echoes');
+    await page.screenshot({ path: `${out}/1b-flowing.png` });
   });
 
   await step('upload 12 images keeps 10', async () => {
@@ -75,6 +78,7 @@ try {
     assert.equal(await page.isVisible('#detail'), true);
     assert.match(await page.textContent('#d-name'), /memory-/);
     await page.screenshot({ path: `${out}/3-detail.png` });
+    assert.ok(await page.evaluate(() => __imagel.ocean.backdrop.material.uniforms.uAlpha.value) > 0.5, 'colour backdrop shown');
     await page.keyboard.press('Escape');
     await wait(800);
     assert.equal(await page.isVisible('#detail'), false);
@@ -89,15 +93,22 @@ try {
   const feed = async (frames) => { for (const lm of frames) { await page.evaluate((lm) => __imagel.onHand(lm), lm); await wait(33); } };
   const still = (pose, x, n, y) => Array.from({ length: n }, () => hand(pose, x, y));
 
-  await step('hand swipe left turns space left', async () => {
-    const y0 = await page.evaluate(() => __imagel.ocean.yawTarget);
-    await feed(Array.from({ length: 9 }, (_, i) => hand('open', 0.7 - i * 0.04)));
-    const y1 = await page.evaluate(() => __imagel.ocean.yawTarget);
-    assert.ok(y1 > y0, `yaw ${y0} -> ${y1}`);
-    await feed([null]); await wait(700);
-    await feed(Array.from({ length: 9 }, (_, i) => hand('open', 0.3 + i * 0.04)));
-    assert.ok(Math.abs((await page.evaluate(() => __imagel.ocean.yawTarget)) - y0) < 1e-6, 'swipe right comes back');
+  await step('hand swipes flow the space, faster swipe flows faster', async () => {
+    const v = () => page.evaluate(() => [__imagel.ocean.vYaw, __imagel.ocean.vPitch]);
+    await page.evaluate(() => { __imagel.ocean.vYaw = __imagel.ocean.vPitch = 0; });
+    await feed(Array.from({ length: 12 }, (_, i) => hand('open', 0.75 - i * 0.025)));
+    const slow = (await v())[0];
+    assert.ok(slow < 0, 'swipe left flows left ' + slow);
+    await feed([null]); await page.evaluate(() => { __imagel.ocean.vYaw = 0; }); await wait(500);
+    await feed(Array.from({ length: 6 }, (_, i) => hand('open', 0.8 - i * 0.09)));
+    const fast = (await v())[0];
+    assert.ok(fast < slow * 1.5, `fast ${fast} vs slow ${slow}`);
+    await page.screenshot({ path: `${out}/4a-fast-flow.png` });
+    await feed([null]); await wait(500);
+    await feed(Array.from({ length: 9 }, (_, i) => hand('open', 0.5, 0.75 - i * 0.035)));
+    assert.ok((await v())[1] < 0, 'swipe up: content flows up, view tilts down');
     await feed([null]);
+    await page.evaluate(() => { const o = __imagel.ocean; o.vYaw = o.vPitch = 0; o.pitch = 0; });
   });
 
   await step('pinch then open zooms in, fist zooms out', async () => {
@@ -113,7 +124,7 @@ try {
   await step('point and hold on a photo opens it', async () => {
     // find a photo's screen position, then aim the fingertip there
     const target = await page.evaluate(() => {
-      const o = __imagel.ocean; const id = o.centered(); const it = o.byId.get(id);
+      const o = __imagel.ocean; const id = o.centered(); const it = o.nodeFor(id);
       const v = it.mesh.getWorldPosition(new o.camera.position.constructor()).project(o.camera);
       return { id, x: (v.x + 1) / 2, y: (1 - v.y) / 2 };
     });

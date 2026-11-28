@@ -13,7 +13,7 @@ export const T = {
   minPinchMs: 60,
   swipeWindowMs: 420,
   swipeDistance: 0.16,    // fraction of frame width
-  swipeCooldownMs: 650,
+  swipeCooldownMs: 450,
   fistHoldMs: 550,
 };
 
@@ -40,7 +40,7 @@ export function analyzeHand(lm) {
 }
 
 // Turns a stream of analyzed frames into discrete events:
-//   { type: 'swipe', dir: 'left' | 'right' }
+//   { type: 'swipe', dir: 'left' | 'right' | 'up' | 'down', speed }
 //   { type: 'zoom', dir: 'in' }          (pinch, then open the hand)
 //   { type: 'back' }                     (hold a fist)
 export class GestureRecognizer {
@@ -86,17 +86,21 @@ export class GestureRecognizer {
       if (!this.fistFired && now - this.fistStart >= t.fistHoldMs) { ev.push({ type: 'back' }); this.fistFired = true; }
     } else { this.fistStart = null; this.fistFired = false; }
 
-    // swipe: fast horizontal travel of the palm while the hand is open
+    // swipe: fast travel of the open palm, horizontal or vertical.
+    // speed is in frame-widths per second so a faster flick flows further.
     if (pose === 'open' || pose === 'other') {
       this.trail.push({ x: hand.palm.x, y: hand.palm.y, t: now });
       while (this.trail.length && now - this.trail[0].t > t.swipeWindowMs) this.trail.shift();
       const first = this.trail[0];
-      const dx = hand.palm.x - first.x, dy = hand.palm.y - first.y;
-      if (Math.abs(dx) > t.swipeDistance && Math.abs(dy) < Math.abs(dx) * 0.7 &&
-          now - this.lastSwipe > t.swipeCooldownMs && now - this.lastZoom > 400) {
-        ev.push({ type: 'swipe', dir: dx > 0 ? 'right' : 'left' });
-        this.lastSwipe = now;
-        this.trail = [];
+      const dx = hand.palm.x - first.x, dy = hand.palm.y - first.y, ax = Math.abs(dx), ay = Math.abs(dy);
+      const ready = now - this.lastSwipe > t.swipeCooldownMs && now - this.lastZoom > 400 && now > first.t;
+      const speed = (Math.max(ax, ay) / (now - first.t)) * 1000;
+      if (ready && ax > t.swipeDistance && ay < ax * 0.7) {
+        ev.push({ type: 'swipe', dir: dx > 0 ? 'right' : 'left', speed });
+        this.lastSwipe = now; this.trail = [];
+      } else if (ready && ay > t.swipeDistance * 0.85 && ax < ay * 0.7) {
+        ev.push({ type: 'swipe', dir: dy > 0 ? 'down' : 'up', speed });
+        this.lastSwipe = now; this.trail = [];
       }
     } else this.trail = [];
     return ev;

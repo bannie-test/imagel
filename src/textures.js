@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import { dominantColors } from './colors.js';
+
+function paletteOf(canvas) {
+  const c = document.createElement('canvas'); c.width = c.height = 32;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(canvas, 0, 0, 32, 32);
+  return dominantColors(x.getImageData(0, 0, 32, 32).data);
+}
 
 // Decode a blob into a texture no larger than `max` px on its long side.
 export async function blobTexture(blob, max) {
@@ -7,7 +14,7 @@ export async function blobTexture(blob, max) {
   const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   c.getContext('2d').drawImage(bmp, 0, 0, w, h);
-  const out = { tex: new THREE.CanvasTexture(c), aspect: bmp.width / bmp.height, width: bmp.width, height: bmp.height };
+  const out = { tex: new THREE.CanvasTexture(c), aspect: bmp.width / bmp.height, width: bmp.width, height: bmp.height, colors: paletteOf(c) };
   bmp.close?.();
   return out;
 }
@@ -63,5 +70,5 @@ export function sampleTexture(i) {
   x.fillStyle = 'rgba(255,255,255,.7)'; x.font = '500 18px ui-monospace, monospace';
   x.fillText('ẢNH MẪU', 22, h - 22);
   const tex = new THREE.CanvasTexture(c);
-  return { tex, aspect: w / h, width: w, height: h };
+  return { tex, aspect: w / h, width: w, height: h, colors: paletteOf(c) };
 }

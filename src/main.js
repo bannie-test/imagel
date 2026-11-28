@@ -36,7 +36,7 @@ async function rebuild() {
         const r = p.source === 'sample' ? sampleTexture(i) : await blobTexture(await p.getBlob(), 512);
         if (gen !== state.gen) { r.tex.dispose(); return; }
         p.width = r.width; p.height = r.height;
-        ocean.setTexture(p.id, r.tex, r.aspect);
+        ocean.setTexture(p.id, r.tex, r.aspect, r.colors);
       } catch (e) { console.warn('cannot decode', p.name, e); }
     }
   };
@@ -141,9 +141,13 @@ $('d-delete').onclick = async () => {
 
 // ---------- shared actions (used by mouse, keys and hands) ----------
 const act = {
-  turn(dir) { // -1 = space turns left (shows what is to the right), +1 = right
-    if (state.openId) { stepDetail(-dir); return; }
-    ocean.rotate(dir); flash(dir < 0 ? '⟵  XOAY TRÁI' : 'XOAY PHẢI  ⟶');
+  // dir: 'left' | 'right' | 'up' | 'down' = where the space flows. speed: frame-widths/second of the hand.
+  flow(dir, speed = 1) {
+    if (state.openId) { if (dir === 'left') stepDetail(1); else if (dir === 'right') stepDetail(-1); else if (dir === 'down') closeDetail(); return; }
+    const v = Math.min(7, Math.max(1.4, speed * 1.8));
+    const [dx, dy] = { left: [-v, 0], right: [v, 0], up: [0, -v * 0.6], down: [0, v * 0.6] }[dir];
+    ocean.fling(dx, dy);
+    flash({ left: '⟵  TRÔI TRÁI', right: 'TRÔI PHẢI  ⟶', up: '↑  TRÔI LÊN', down: 'TRÔI XUỐNG  ↓' }[dir] + (speed > 2.2 ? '  ··' : ''));
   },
   zoomIn() { ocean.zoom(1.4); flash('PHÓNG TO'); },
   back() { if (state.openId) closeDetail(); else { ocean.zoom(1 / 1.4); flash('THU NHỎ'); } },
@@ -175,7 +179,7 @@ stage.addEventListener('pointermove', (e) => {
   down.lx = e.clientX; down.ly = e.clientY; down.moved += Math.abs(dx) + Math.abs(dy);
   if (down.moved > 6) stage.classList.add('dragging');
   if (state.openId) ocean.pan(dx * 0.006, -dy * 0.006);
-  else ocean.drag((dx / innerWidth) * 3.2);
+  else ocean.drag((dx / innerWidth) * 2.4, (dy / innerHeight) * 1.6);
 });
 const up = (e) => {
   pts.delete(e.pointerId);
@@ -185,7 +189,6 @@ const up = (e) => {
     if (state.openId) closeDetail();
     else { if (e.pointerType !== 'mouse') { ocean.pointer = ndc(e.clientX, e.clientY); ocean.frame(); } if (ocean.hovered) openDetail(ocean.hovered); }
   }
-  if (!state.openId && down && down.moved > 6) ocean.yawTarget = Math.round(ocean.yawTarget / ocean.step) * ocean.step;
   down = null;
 };
 stage.addEventListener('pointerup', up);
@@ -195,8 +198,10 @@ stage.addEventListener('wheel', (e) => { e.preventDefault(); ocean.zoom(Math.exp
 
 addEventListener('keydown', (e) => {
   if (e.target.closest?.('input, dialog[open]')) return;
-  if (e.key === 'ArrowLeft') act.turn(1);
-  else if (e.key === 'ArrowRight') act.turn(-1);
+  if (e.key === 'ArrowLeft') act.flow('right');
+  else if (e.key === 'ArrowRight') act.flow('left');
+  else if (e.key === 'ArrowUp') act.flow('down');
+  else if (e.key === 'ArrowDown') act.flow('up');
   else if (e.key === '+' || e.key === '=') act.zoomIn();
   else if (e.key === '-' || e.key === '_') ocean.zoom(1 / 1.4);
   else if (e.key === 'Escape') closeDetail();
@@ -213,12 +218,12 @@ const dwell = new Dwell(1000, 0.045);
 const cursor = $('cursor'), ring = $('dwell'), cursorTop = cursor.querySelector('.top');
 const dots = $('cam-dots'), dctx = dots.getContext('2d');
 let smooth = null, stopCam = null;
-const POSE_VI = { open: 'tay mở · vuốt để xoay', point: 'ngón trỏ · giữ yên để mở', pinch: 'chụm · mở ra để phóng to', fist: 'nắm tay · quay lại', other: 'đang nhận diện', none: 'không thấy tay' };
+const POSE_VI = { open: 'tay mở · vuốt 4 hướng', point: 'ngón trỏ · giữ yên để mở', pinch: 'chụm · mở ra để phóng to', fist: 'nắm tay · quay lại', other: 'đang nhận diện', none: 'không thấy tay' };
 
 function onHand(lm, now = performance.now()) {
   const h = analyzeHand(lm);
   for (const ev of rec.update(h, now)) {
-    if (ev.type === 'swipe') act.turn(ev.dir === 'left' ? -1 : 1);
+    if (ev.type === 'swipe') act.flow(ev.dir, ev.speed);
     else if (ev.type === 'zoom') act.zoomIn();
     else if (ev.type === 'back') act.back();
   }
