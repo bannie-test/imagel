@@ -16,8 +16,8 @@
 <header class="bar">
   <div class="brand"><span id="brand-top"></span><b>IMAGEL</b><span id="count" class="mono dim"></span></div>
   <nav class="actions" aria-label="Nguồn ảnh">
-    <span id="folder-chip" class="chip" hidden><span id="folder-name"></span><button id="folder-forget" aria-label="Ngắt kết nối folder">×</button></span>
-    <button id="btn-folder" class="btn">Kết nối folder</button>
+    <button id="btn-lock" class="btn" hidden>Khoá</button>
+    <button id="btn-sources" class="btn">Nguồn ảnh <span id="src-count" class="dim"></span></button>
     <button id="btn-upload" class="btn">Tải ảnh <span class="dim">≤10</span></button>
     <button id="btn-cam" class="btn" aria-pressed="false">Camera</button>
     <button id="btn-help" class="btn icon" aria-label="Hướng dẫn cử chỉ">?</button>
@@ -81,6 +81,72 @@
   <p class="dim">Album ít ảnh sẽ có thêm “tiếng vọng”: bản sao mờ hơn, xa hơn, giúp đại dương luôn đầy. Ảnh tải lên được lưu trong trình duyệt này, mỗi lần tối đa 10 ảnh. Folder được đọc trực tiếp từ máy, không sao chép đi đâu. Camera chỉ xử lý trên máy bạn.</p>
   <form method="dialog"><button class="btn">Đã hiểu</button></form>
 </dialog>
+
+<dialog id="sources" class="panel" aria-labelledby="sources-title">
+  <div class="panel-head"><h2 id="sources-title">Nguồn ảnh</h2><form method="dialog"><button class="btn icon" aria-label="Đóng">×</button></form></div>
+  <section class="connected" aria-label="Đang kết nối"><h3 class="mono">Đang kết nối</h3><ul id="conn-list"></ul></section>
+  <div class="tabs" role="tablist">
+    <button role="tab" data-tab="local" aria-selected="true">Máy tính</button>
+    <button role="tab" data-tab="drive">Google Drive</button>
+    <button role="tab" data-tab="facebook">Facebook</button>
+    <button role="tab" data-tab="instagram">Instagram</button>
+    <button role="tab" data-tab="links">Link ảnh</button>
+    <button role="tab" data-tab="pin">Khoá PIN</button>
+  </div>
+  <div class="tab" data-tab="local">
+    <div class="row"><button id="btn-folder" class="btn">Chọn folder trên máy</button><button id="btn-upload2" class="btn">Tải ảnh lên <span class="dim">≤10</span></button></div>
+    <p class="hint">Folder được đọc trực tiếp, tối đa 150 ảnh. Chrome và Edge nhớ folder cho lần sau. Ảnh tải lên được lưu trong trình duyệt, tối đa 10 ảnh mỗi lần.</p>
+  </div>
+  <div class="tab" data-tab="drive" hidden>
+    <label for="drive-url">Link folder hoặc ảnh Google Drive</label>
+    <div class="row"><input id="drive-url" type="url" placeholder="https://drive.google.com/drive/folders/…" autocomplete="off"><button id="drive-go" class="btn">Kết nối</button></div>
+    <div class="row"><button id="google-login" class="btn">Đăng nhập Google</button><span id="google-status" class="dim"></span></div>
+    <p class="hint">Folder chia sẻ “Bất kỳ ai có đường liên kết” mở được ngay. Folder riêng tư cần đăng nhập Google, chỉ xin quyền đọc. Lấy tối đa 20 ảnh mỗi folder.</p>
+  </div>
+  <div class="tab" data-tab="facebook" hidden>
+    <div class="row"><button id="fb-login" class="btn">Đăng nhập Facebook</button><span id="fb-status" class="dim"></span></div>
+    <details><summary>Hoặc dán access token</summary>
+      <div class="row"><input id="fb-token" type="password" autocomplete="off" placeholder="EAA…" aria-label="Access token Facebook"><button id="fb-token-go" class="btn">Dùng token</button></div></details>
+    <ul id="fb-albums" class="albums" aria-label="Album Facebook"></ul>
+    <p class="hint">Cần quyền đọc ảnh (user_photos). Chọn một album để lấy 20 ảnh mới nhất.</p>
+  </div>
+  <div class="tab" data-tab="instagram" hidden>
+    <label for="ig-token">Access token Instagram</label>
+    <div class="row"><input id="ig-token" type="password" autocomplete="off" placeholder="IGAA…"><button id="ig-go" class="btn">Kết nối</button></div>
+    <p class="hint">Chỉ tài khoản Business hoặc Creator đọc được qua API của Meta. Token tạo trong trang quản trị app Meta. Lấy 20 ảnh mới nhất, bỏ qua video.</p>
+  </div>
+  <div class="tab" data-tab="links" hidden>
+    <label for="links-text">Dán link ảnh, mỗi dòng một link, hoặc một link tới tệp .json</label>
+    <textarea id="links-text" rows="5" placeholder="https://…/anh-1.jpg"></textarea>
+    <div class="row"><button id="links-go" class="btn">Thêm</button></div>
+    <p class="hint">Chỉ đọc được ảnh từ máy chủ cho phép trang khác đọc (CORS). Link Google Drive được nhận tự động. Tối đa 20 ảnh.</p>
+  </div>
+  <div class="tab" data-tab="pin" hidden>
+    <form id="pin-set" class="stack">
+      <label for="pin-new">PIN mới (4–8 chữ số)</label><input id="pin-new" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8">
+      <label for="pin-new2">Nhập lại PIN</label><input id="pin-new2" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8">
+      <label for="pin-old" id="pin-old-label" hidden>PIN hiện tại</label><input id="pin-old" type="password" inputmode="numeric" autocomplete="current-password" maxlength="8" hidden>
+      <div class="row"><button class="btn" id="pin-set-btn">Đặt PIN</button></div>
+    </form>
+    <div id="pin-manage" class="stack" hidden>
+      <label for="autolock">Tự khoá khi không dùng</label>
+      <select id="autolock"><option value="0">Không</option><option value="1">1 phút</option><option value="5">5 phút</option><option value="15">15 phút</option></select>
+      <div class="row"><button id="pin-lock-now" class="btn">Khoá ngay</button><button id="pin-remove" class="btn">Bỏ PIN</button></div>
+    </div>
+    <p class="hint">PIN che album trên thiết bị này. Token đăng nhập và danh sách nguồn được mã hoá bằng khoá sinh từ PIN. Ảnh đã tải lên vẫn nằm trong trình duyệt và không được mã hoá. Sai 5 lần thì phải chờ.</p>
+  </div>
+</dialog>
+
+<div id="lock" class="lock" hidden>
+  <form id="lock-form" class="lock-box">
+    <span id="lock-top"></span>
+    <h2>Album đang khoá</h2>
+    <label for="lock-pin" class="mono dim">Nhập PIN</label>
+    <input id="lock-pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="8" required>
+    <button class="btn">Mở khoá</button>
+    <p id="lock-msg" class="mono" role="alert"></p>
+  </form>
+</div>
 
 <div id="drop" class="drop" hidden><span class="mono">Thả ảnh để thêm vào ký ức · tối đa 10</span></div>
 <div id="toast" class="toast mono" role="status" aria-live="polite"></div>

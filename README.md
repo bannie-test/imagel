@@ -13,9 +13,17 @@ Album ký ức trong một đại dương số ba chiều. Ảnh lơ lửng quan
 
 ## Nguồn ảnh
 
-- **Kết nối folder**: Chrome/Edge dùng File System Access, folder được nhớ (bấm "Mở lại" để cấp quyền lại). Trình duyệt khác chọn folder qua hộp thoại, không nhớ. Đọc tối đa 150 ảnh, sâu 2 cấp thư mục con.
-- **Tải ảnh**: tối đa 10 ảnh mỗi lần (chọn nhiều hơn thì phần dư bị bỏ qua), lưu trong IndexedDB của trình duyệt. Kéo thả vào cửa sổ cũng được.
-- Chưa có ảnh thì hiện 12 ảnh mẫu, ghi rõ "ảnh mẫu".
+Mở **Nguồn ảnh** trên thanh trên cùng:
+
+- **Máy tính**: folder (Chrome/Edge nhớ folder, tối đa 150 ảnh) hoặc tải ảnh lên (tối đa 10 ảnh mỗi lần, lưu trong IndexedDB, kéo thả được).
+- **Google Drive**: dán link folder công khai, hoặc đăng nhập Google để mở folder riêng tư (chỉ quyền đọc).
+- **Facebook**: đăng nhập hoặc dán access token, rồi chọn album.
+- **Instagram**: dán access token (chỉ tài khoản Business/Creator).
+- **Link ảnh**: dán link ảnh hoặc link tệp `.json`.
+- Mỗi nguồn online lấy tối đa 20 ảnh mỗi lần kết nối.
+- **Khoá PIN**: khoá album trên thiết bị này. Token được mã hoá bằng khoá sinh từ PIN.
+
+Cách tạo API key, Client ID, App ID, token: [docs/KET-NOI.md](docs/KET-NOI.md). Chưa có ảnh thì hiện 12 ảnh mẫu.
 
 Camera và ảnh chỉ xử lý trên máy, không gửi đi đâu. Nhận diện tay dùng MediaPipe Hand Landmarker; wasm và model được tự host trong `public/` (script `npm run assets`).
 
@@ -27,7 +35,9 @@ Node 22+.
 npm ci
 npm run dev      # http://localhost:5173 (camera cần localhost hoặc https)
 npm test         # test logic cử chỉ và giới hạn tải lên
-npm run build && NODE_PATH=$(npm root -g) node tests/e2e.mjs   # test trình duyệt bằng Playwright
+VITE_GOOGLE_API_KEY=test-key npm run build
+NODE_PATH=$(npm root -g) node tests/e2e.mjs          # không gian, cử chỉ, tải lên
+NODE_PATH=$(npm root -g) node tests/e2e-online.mjs   # Drive/Facebook/Instagram/link (API giả lập) + PIN
 ```
 
 ## Cấu trúc
@@ -36,4 +46,6 @@ npm run build && NODE_PATH=$(npm root -g) node tests/e2e.mjs   # test trình duy
 - `src/scene.js`: không gian three.js (biển điểm, bụi, bố cục ảnh, xem chi tiết).
 - `src/hands.js`: camera + MediaPipe, trả về landmark đã lật gương.
 - `src/library.js`: tải lên (≤10), folder, IndexedDB.
+- `src/sources/`: bộ đọc link, client Drive/Facebook/Instagram/link, đăng nhập Google/Facebook.
+- `src/pin.js`, `src/vault.js`: PIN (PBKDF2) và kho token mã hoá AES-GCM.
 - `tests/hands.js`: bàn tay giả lập dùng cho cả unit test và test trình duyệt.

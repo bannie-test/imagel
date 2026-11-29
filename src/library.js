@@ -98,3 +98,8 @@ export function filesFromDirectoryInput(fileList) {
   return imgs.map((f) => ({ id: 'f-' + (f.webkitRelativePath || f.name), name: f.webkitRelativePath || f.name, lastModified: f.lastModified, size: f.size, source: 'folder', folder, getBlob: async () => f }))
     .sort((a, b) => a.lastModified - b.lastModified);
 }
+
+// ---- small key/value store for app settings ----------------------------------
+export const metaGet = (k) => tx('meta', 'readonly', (s) => s.get(k)).catch(() => undefined);
+export const metaPut = (k, v) => tx('meta', 'readwrite', (s) => s.put(v, k));
+export const metaDel = (k) => tx('meta', 'readwrite', (s) => s.delete(k));

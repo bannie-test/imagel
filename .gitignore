@@ -5,3 +5,5 @@ public/models/
 *.log
 .DS_Store
 tests/e2e-out/
+.env.local
+.env.*.local

@@ -4,30 +4,42 @@ import { blobTexture, samplePhotos, sampleTexture } from './textures.js';
 import { analyzeHand, GestureRecognizer, Dwell, toScreen } from './gestures.js';
 import { topSVG } from './icon.js';
 import * as lib from './library.js';
+import * as vault from './vault.js';
+import * as online from './sources/online.js';
+import { googleSignIn, googleConfigured } from './sources/login.js';
+import { initSourcesUI } from './sources-ui.js';
 
 const $ = (id) => document.getElementById(id);
 $('brand-top').innerHTML = topSVG();
 $('cursor-top').innerHTML = topSVG();
+$('lock-top').innerHTML = topSVG();
 
 const ocean = new MemoryOcean($('stage'));
-const state = { uploads: [], folder: [], folderHandle: null, list: [], gen: 0, hiTex: null, openId: null };
+const state = { uploads: [], folder: [], folderHandle: null, folderName: '', online: new Map(), locked: false, list: [], gen: 0, hiTex: null, openId: null };
 
 // ---------- feedback ----------
 let toastT;
-function toast(msg, ms = 3200) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms); }
+function toast(msg, ms = 3200) {
+  const t = $('toast');
+  // dialogs sit in the top layer: show the message inside the open one so it is not covered
+  const host = document.querySelector('dialog[open]') || document.body; if (t.parentElement !== host) host.appendChild(t);
+  t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms); }
 let gestT;
 function flash(label) { const g = $('gesture'); g.textContent = label; g.classList.add('on'); clearTimeout(gestT); gestT = setTimeout(() => g.classList.remove('on'), 650); }
 
 // ---------- photos ----------
-const isSamples = () => !state.uploads.length && !state.folder.length;
+const onlineItems = () => [...state.online.values()].flatMap((o) => o.items || []);
+const isSamples = () => !state.locked && !state.uploads.length && !state.folder.length && !onlineItems().length;
 
 async function rebuild() {
   const gen = ++state.gen;
   if (state.openId) closeDetail(true);
-  state.list = isSamples() ? samplePhotos() : [...state.folder, ...state.uploads];
+  const seen = new Set();
+  state.list = state.locked ? [] : isSamples() ? samplePhotos() : [...state.folder, ...onlineItems(), ...state.uploads].filter((p) => !seen.has(p.id) && seen.add(p.id));
   ocean.setPhotos(state.list);
   $('intro').hidden = !isSamples();
-  $('count').textContent = isSamples() ? 'ảnh mẫu' : `${state.list.length} ký ức`;
+  $('count').textContent = state.locked ? '' : isSamples() ? 'ảnh mẫu' : `${state.list.length} ký ức`;
+  ui?.render();
   const queue = state.list.map((p, i) => [p, i]);
   const worker = async () => {
     while (queue.length && gen === state.gen) {
@@ -58,9 +70,7 @@ async function addUploads(files) {
 }
 
 function setFolder(items, name, handle = null) {
-  state.folder = items; state.folderHandle = handle;
-  $('folder-chip').hidden = !items.length && !handle;
-  $('folder-name').textContent = name ? `Folder · ${name}` : '';
+  state.folder = items; state.folderHandle = handle; state.folderName = name;
   $('reconnect').hidden = true;
   rebuild();
   if (name) toast(items.length ? `Đã kết nối “${name}”: ${items.length} ảnh${items.length >= lib.FOLDER_LIMIT ? ' (giới hạn ' + lib.FOLDER_LIMIT + ')' : ''}.` : `Folder “${name}” không có ảnh.`);
@@ -68,17 +78,16 @@ function setFolder(items, name, handle = null) {
 
 $('btn-upload').onclick = () => $('file-upload').click();
 $('file-upload').onchange = (e) => { addUploads(e.target.files); e.target.value = ''; };
-$('btn-folder').onclick = async () => {
+async function pickFolder() {
   if (!lib.canPickFolder()) { $('dir-input').click(); return; }
   try { const h = await lib.pickFolder(); setFolder(await lib.readFolder(h), h.name, h); }
   catch (e) { if (e.name !== 'AbortError') toast('Không mở được folder: ' + e.message); }
-};
+}
 $('dir-input').onchange = (e) => {
   const items = lib.filesFromDirectoryInput(e.target.files);
   setFolder(items, items[0]?.folder || 'folder');
   e.target.value = '';
 };
-$('folder-forget').onclick = () => { lib.forgetFolder(); setFolder([], ''); $('folder-chip').hidden = true; toast('Đã ngắt kết nối folder.'); };
 
 // drag & drop upload
 let dragDepth = 0;
@@ -89,7 +98,7 @@ addEventListener('drop', (e) => { e.preventDefault(); dragDepth = 0; $('drop').h
 
 // ---------- detail ----------
 const fmtDate = (ms) => new Date(ms).toLocaleDateString('vi-VN', { day: '2-digit', month: 'long', year: 'numeric' });
-const fmtBytes = (b) => b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' KB';
+const fmtBytes = (b) => b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
 
 async function openDetail(id) {
   const i = state.list.findIndex((p) => p.id === id); if (i < 0) return;
@@ -102,7 +111,7 @@ async function openDetail(id) {
   $('d-name').textContent = p.name.replace(/\.[^.]+$/, '');
   $('d-date').textContent = fmtDate(p.lastModified);
   $('d-size').textContent = p.width ? `${p.width} × ${p.height}${p.size ? ' · ' + fmtBytes(p.size) : ''}` : '—';
-  $('d-src').textContent = p.source === 'sample' ? 'Ảnh mẫu' : p.source === 'folder' ? `Folder ${p.folder}` : 'Đã tải lên';
+  $('d-src').textContent = p.source === 'sample' ? 'Ảnh mẫu' : p.source === 'folder' ? `Folder ${p.folder}` : p.origin || 'Đã tải lên';
   $('d-delete').hidden = p.source !== 'upload';
   if (p.source !== 'sample') {
     try {
@@ -269,14 +278,102 @@ $('btn-cam').onclick = async () => {
   }
 };
 
+// ---------- online sources ----------
+const errText = (e) => (e.kind === 'needs-login' ? 'cần đăng nhập lại' : e.kind === 'auth' ? 'token hết hạn hoặc thiếu quyền' : e.message);
+
+async function connect(conn) {
+  const key = online.connKey(conn);
+  toast('Đang tải ảnh…', 20000);
+  const r = await online.loadConnection(conn);
+  await online.saveConnection(conn);
+  state.online.set(key, { conn, label: r.label, items: r.items, error: null });
+  rebuild();
+  const blocked = r.errors.length ? ` ${r.errors.length} ảnh không đọc được (${r.errors[0].message})` : '';
+  toast(r.items.length ? `Đã thêm ${r.items.length} ảnh từ ${r.label}.${blocked}` : `Không lấy được ảnh nào từ ${r.label}.${blocked}`, 5200);
+  return r;
+}
+
+async function loadSaved(conn) {
+  const key = online.connKey(conn);
+  try {
+    const r = await online.loadConnection(conn);
+    state.online.set(key, { conn, label: r.label, items: r.items, error: null });
+  } catch (e) {
+    state.online.set(key, { conn, label: conn.name || conn.type, items: [], error: e });
+  }
+}
+
+const TYPE_VI = { drive: 'Google Drive', facebook: 'Facebook', instagram: 'Instagram', links: 'Link ảnh' };
+function rows() {
+  const out = [];
+  if (state.folder.length || state.folderName) out.push({ label: `Folder máy · ${state.folderName}`, count: state.folder.length, remove: async () => { await lib.forgetFolder(); setFolder([], ''); } });
+  for (const [key, o] of state.online) {
+    const r = { label: o.error ? `${TYPE_VI[o.conn.type]} · ${o.conn.name || o.conn.id}` : o.label, count: o.items.length, error: o.error && errText(o.error),
+      remove: async () => { await online.dropConnection(key); state.online.delete(key); rebuild(); } };
+    if (o.error?.kind === 'needs-login' && o.conn.type === 'drive' && googleConfigured()) r.fix = { label: 'Đăng nhập Google', run: async () => { await googleSignIn(); await retry('needs-login'); } };
+    else if (o.error && (o.conn.type === 'facebook' || o.conn.type === 'instagram')) r.fix = { label: 'Nhập token mới', run: async (show) => show(o.conn.type) };
+    else if (o.error) r.fix = { label: 'Thử lại', run: async () => { await loadSaved(o.conn); rebuild(); } };
+    out.push(r);
+  }
+  if (state.uploads.length) out.push({ label: 'Ảnh đã tải lên', count: state.uploads.length });
+  return out;
+}
+
+async function retry(kind) {
+  const todo = [...state.online.values()].filter((o) => o.error && (!kind || o.error.kind === kind));
+  await Promise.all(todo.map((o) => loadSaved(o.conn)));
+  if (todo.length) rebuild();
+}
+
+let ui = null;
+ui = initSourcesUI({ connect, rows, retry, toast, pickFolder, lockNow: () => lockApp(), onPin: () => armAutoLock() });
+
+// ---------- lock ----------
+function lockApp() {
+  if (!vault.hasPin()) return;
+  closeDetail(true);
+  vault.lock();
+  state.locked = true;
+  state.uploads = []; state.folder = []; state.online.clear(); state.folderName = '';
+  rebuild();
+  document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+  showLock();
+}
+function showLock() {
+  $('lock').hidden = false; $('lock-pin').value = ''; $('lock-msg').textContent = '';
+  setTimeout(() => $('lock-pin').focus(), 50);
+}
+$('lock-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const btn = e.target.querySelector('button'); btn.disabled = true;
+  const r = await vault.unlock($('lock-pin').value);
+  btn.disabled = false;
+  if (!r.ok) {
+    $('lock-pin').value = '';
+    $('lock-msg').textContent = r.wait ? `Sai quá nhiều lần. Thử lại sau ${Math.ceil(r.wait / 1000)} giây.` : 'PIN không đúng.';
+    return;
+  }
+  $('lock').hidden = true; state.locked = false;
+  await loadAll();
+};
+$('btn-lock').onclick = () => lockApp();
+
+let idleT;
+function armAutoLock() {
+  clearTimeout(idleT);
+  const min = vault.hasPin() ? vault.get('autoLock') ?? 5 : 0;
+  if (min > 0 && !state.locked) idleT = setTimeout(lockApp, min * 60e3);
+}
+['pointerdown', 'keydown', 'wheel'].forEach((ev) => addEventListener(ev, () => armAutoLock(), { passive: true }));
+
 // ---------- boot ----------
-(async () => {
+async function loadAll() {
   state.uploads = await lib.loadUploads();
   const handle = await lib.savedFolder();
   if (handle) {
     let perm = 'prompt';
     try { perm = await handle.queryPermission({ mode: 'read' }); } catch {}
-    if (perm === 'granted') { try { state.folder = await lib.readFolder(handle); state.folderHandle = handle; $('folder-chip').hidden = false; $('folder-name').textContent = `Folder · ${handle.name}`; } catch {} }
+    if (perm === 'granted') { try { state.folder = await lib.readFolder(handle); state.folderHandle = handle; state.folderName = handle.name; } catch {} }
     else {
       $('reconnect').hidden = false;
       $('reconnect').querySelector('span').textContent = `Folder “${handle.name}” đã kết nối trước đây.`;
@@ -287,7 +384,21 @@ $('btn-cam').onclick = async () => {
     }
   }
   await rebuild();
+  const saved = online.connections();
+  if (saved.length) {
+    await Promise.all(saved.map(loadSaved));
+    await rebuild();
+    if ([...state.online.values()].some((o) => o.error)) toast('Một số nguồn ảnh cần đăng nhập lại. Mở “Nguồn ảnh” để xem.', 5000);
+  }
+  ui.syncPin();
+  armAutoLock();
+}
+
+(async () => {
+  await vault.init();
+  if (vault.hasPin()) { state.locked = true; rebuild(); showLock(); }
+  else await loadAll();
 })();
 
 // test hook: feed synthetic landmarks without a camera
-window.__imagel = { ocean, state, onHand, act, openDetail, closeDetail };
+window.__imagel = { ocean, state, onHand, act, openDetail, closeDetail, lockApp, vault };
